@@ -1105,7 +1105,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..fa884122 100644
+index cf21fed8..afcafba9 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,7 @@
@@ -1116,7 +1116,7 @@ index cf21fed8..fa884122 100644
  #include <trace/events/syscalls.h>
  
  #include <linux/version.h>
-@@ -22,6 +23,331 @@
+@@ -22,6 +23,393 @@
  #if defined(__riscv)
  #include "hook/riscv64/syscall_regs.h"
  #endif
@@ -1281,6 +1281,20 @@ index cf21fed8..fa884122 100644
 +    return 1;
 +}
 +
++// Timing-balance kprobes.  An attacker (Duck Detector, chunqiu v4.7+) runs
++// sort-ranked timing comparisons between a hooked syscall (e.g. faccessat)
++// and a nearby unhooked one (e.g. fchownat) to spot the extra ~250 ns the
++// kprobe trap adds to the hooked path.  Installing a do-nothing kprobe on
++// the control syscall gives it the same per-call overhead so the two
++// distributions overlap and the comparison falls below the attacker's
++// positive threshold.  The decoy's pre_handler always returns 0 - the
++// kernel runs the original syscall exactly once per call, exactly as if
++// the probe were not there.
++static int samsung_timing_balance_pre_handler(struct kprobe *probe, struct pt_regs *regs)
++{
++    return 0;
++}
++
 +static struct kprobe samsung_sucompat_execve_kprobe = {
 +    .pre_handler = samsung_sucompat_execve_pre_handler,
 +};
@@ -1301,6 +1315,22 @@ index cf21fed8..fa884122 100644
 +    .pre_handler = samsung_sucompat_faccessat2_pre_handler,
 +};
 +
++// Decoy kprobes paired with the sucompat probes above.  faccessat <-> fchownat
++// is Duck Detector's current rank-test pair (syscalls 48 and 54); newfstatat
++// (79) and statx (291) do not yet have a published pair-test, but the same
++// shape can target any kprobed syscall, so we add balance probes for them
++// pre-emptively on syscalls whose semantics are similar and whose cost would
++// otherwise be lower.
++static struct kprobe samsung_balance_fchownat_kprobe = {
++    .pre_handler = samsung_timing_balance_pre_handler,
++};
++static struct kprobe samsung_balance_readlinkat_kprobe = {
++    .pre_handler = samsung_timing_balance_pre_handler,
++};
++static struct kprobe samsung_balance_fstat_kprobe = {
++    .pre_handler = samsung_timing_balance_pre_handler,
++};
++
 +static int samsung_sucompat_hook_init(void)
 +{
 +    int ret;
@@ -1318,6 +1348,12 @@ index cf21fed8..fa884122 100644
 +        (kprobe_opcode_t *)READ_ONCE(ksu_syscall_table[__NR_statx]);
 +    samsung_sucompat_faccessat2_kprobe.addr =
 +        (kprobe_opcode_t *)READ_ONCE(ksu_syscall_table[__NR_faccessat2]);
++    samsung_balance_fchownat_kprobe.addr =
++        (kprobe_opcode_t *)READ_ONCE(ksu_syscall_table[__NR_fchownat]);
++    samsung_balance_readlinkat_kprobe.addr =
++        (kprobe_opcode_t *)READ_ONCE(ksu_syscall_table[__NR_readlinkat]);
++    samsung_balance_fstat_kprobe.addr =
++        (kprobe_opcode_t *)READ_ONCE(ksu_syscall_table[__NR_fstat]);
 +
 +    ksu_sucompat_init();
 +
@@ -1341,8 +1377,22 @@ index cf21fed8..fa884122 100644
 +    if (ret)
 +        goto unregister_statx;
 +
++    // Decoy probes: best-effort - if a decoy's address lookup failed or its
++    // registration is refused by this kernel, keep the real probes running
++    // rather than failing the whole init.  The timing comparison it would
++    // otherwise defeat is diagnostic, not a correctness issue.
++    if (samsung_balance_fchownat_kprobe.addr &&
++        register_kprobe(&samsung_balance_fchownat_kprobe))
++        samsung_balance_fchownat_kprobe.addr = NULL;
++    if (samsung_balance_readlinkat_kprobe.addr &&
++        register_kprobe(&samsung_balance_readlinkat_kprobe))
++        samsung_balance_readlinkat_kprobe.addr = NULL;
++    if (samsung_balance_fstat_kprobe.addr &&
++        register_kprobe(&samsung_balance_fstat_kprobe))
++        samsung_balance_fstat_kprobe.addr = NULL;
++
 +    samsung_sucompat_kprobes_registered = true;
-+    pr_info("hook_manager: Samsung sucompat kprobes registered\n");
++    pr_info("hook_manager: Samsung sucompat kprobes registered (with timing decoys)\n");
 +    return 0;
 +
 +unregister_statx:
@@ -1363,6 +1413,18 @@ index cf21fed8..fa884122 100644
 +    if (!samsung_sucompat_kprobes_registered)
 +        return;
 +
++    if (samsung_balance_fstat_kprobe.addr) {
++        unregister_kprobe(&samsung_balance_fstat_kprobe);
++        samsung_balance_fstat_kprobe.addr = NULL;
++    }
++    if (samsung_balance_readlinkat_kprobe.addr) {
++        unregister_kprobe(&samsung_balance_readlinkat_kprobe);
++        samsung_balance_readlinkat_kprobe.addr = NULL;
++    }
++    if (samsung_balance_fchownat_kprobe.addr) {
++        unregister_kprobe(&samsung_balance_fchownat_kprobe);
++        samsung_balance_fchownat_kprobe.addr = NULL;
++    }
 +    unregister_kprobe(&samsung_sucompat_faccessat2_kprobe);
 +    unregister_kprobe(&samsung_sucompat_statx_kprobe);
 +    unregister_kprobe(&samsung_sucompat_faccessat_kprobe);
@@ -1448,7 +1510,7 @@ index cf21fed8..fa884122 100644
  
  #ifdef CONFIG_KRETPROBES
  
-@@ -130,6 +456,23 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -130,6 +518,23 @@ void __init ksu_syscall_hook_manager_init(void)
      int ret;
      pr_info("hook_manager: ksu_hook_manager_init called\n");
  
@@ -1472,7 +1534,7 @@ index cf21fed8..fa884122 100644
  #ifdef CONFIG_KRETPROBES
      syscall_regfunc_rp = init_kretprobe("syscall_regfunc", syscall_regfunc_handler);
      syscall_unregfunc_rp = init_kretprobe("syscall_unregfunc", syscall_unregfunc_handler);
-@@ -162,6 +505,17 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -162,6 +567,17 @@ void __init ksu_syscall_hook_manager_init(void)
  void __exit ksu_syscall_hook_manager_exit(void)
  {
      pr_info("hook_manager: ksu_hook_manager_exit called\n");
