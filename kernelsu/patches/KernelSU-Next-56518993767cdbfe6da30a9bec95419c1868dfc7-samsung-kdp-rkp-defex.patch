@@ -1149,7 +1149,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..cee716be 100644
+index cf21fed8..5fe57567 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,7 @@
@@ -1182,7 +1182,16 @@ index cf21fed8..cee716be 100644
 +
 +#define SAMSUNG_SUCOMPAT_BYPASS_NR (-2)
 +
-+static bool samsung_sucompat_should_redirect(int syscall_nr)
++/*
++ * noinline so every real hook AND the timing-balance decoy below pay the same
++ * call-and-return overhead per trap. When this was a normal static the
++ * compiler was free to inline it at some call sites but not others, and the
++ * resulting per-call cycle gap drove the sorted-rank faccessat vs fchownat
++ * probe above its threshold on some runs (8577/10000) and below on others
++ * (5265/10000). Pinning the cost at one function call across every site
++ * removes that source of variance.
++ */
++static noinline bool samsung_sucompat_should_redirect(int syscall_nr)
 +{
 +    struct pt_regs *syscall_regs = task_pt_regs(current);
 +
@@ -1336,22 +1345,13 @@ index cf21fed8..cee716be 100644
 +// the probe were not there.
 +static int samsung_timing_balance_pre_handler(struct kprobe *probe, struct pt_regs *regs)
 +{
-+    /* Mirror EVERY step samsung_sucompat_should_redirect does on the real
-+     * faccessat / newfstatat / statx / faccessat2 hooks for an unprivileged
-+     * caller, so decoy and real spend equal cycles per trap:
-+     *
-+     *   1. task_pt_regs(current) dereference (cache-cold on first access)
-+     *   2. load syscallno, compare against SAMSUNG_SUCOMPAT_BYPASS_NR
-+     *   3. read ksu_su_compat_enabled
-+     *   4. ksu_is_allow_uid_for_current(current_uid().val)
-+     *
-+     * An earlier revision only did step 4; sorted-rank timing then flagged
-+     * faccessat ~9570/10000 anomalies above fchownat on Cortex-X925. */
-+    struct pt_regs *syscall_regs = task_pt_regs(current);
-+    volatile int syscallno = (int)READ_ONCE(syscall_regs->syscallno);
-+    (void)syscallno;
-+    (void)READ_ONCE(ksu_su_compat_enabled);
-+    (void)ksu_is_allow_uid_for_current(current_uid().val);
++    /* Call the real redirect check (now noinline above) so the decoy pays the
++     * exact same function-call overhead as every real faccessat / newfstatat /
++     * statx / faccessat2 hook. The argument is any non-bypass syscall number -
++     * for the attacker's caller (unprivileged, not in the allowlist) the
++     * function returns false and the decoy falls straight through to return 0,
++     * mirroring the real hook's return-0 branch cycle for cycle. */
++    (void)samsung_sucompat_should_redirect(0);
 +    return 0;
 +}
 +
