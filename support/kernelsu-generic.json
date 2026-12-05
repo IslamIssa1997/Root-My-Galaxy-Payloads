@@ -41,8 +41,8 @@
       ],
       "daemon": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-generic-kdp",
-        "size": 4871752,
-        "sha256": "1a309899e36150427787750f8ec7c113f88ebdebbffdbf6ff14a6f6419adb834",
+        "size": 4871880,
+        "sha256": "1db8bc8a3196bb7f846b1fce7b7cd1fec5eaebe975339f3b4b647e5840f59b2b",
         "version": "56518993767cdbfe6da30a9bec95419c1868dfc7"
       }
     },
