@@ -526,7 +526,7 @@ index 68e4c2da..26b008ca 100644
  
  #if NEED_OWN_STACKPROTECTOR
 diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
-index 9d4dd6ff..d66811da 100644
+index 9d4dd6ff..6814bf22 100644
 --- a/kernel/feature/selinux_hide.c
 +++ b/kernel/feature/selinux_hide.c
 @@ -21,6 +21,8 @@
@@ -538,49 +538,7 @@ index 9d4dd6ff..d66811da 100644
  // security/selinux/include/security.h
  #include <security.h>
  #include <ss/context.h>
-@@ -35,6 +37,7 @@
- #include "ksu.h"
- #include "policy/feature.h"
- #include "hook/lsm_hook.h"
-+#include "policy/allowlist.h"
- #include "util.h"
- 
- static DEFINE_MUTEX(selinux_hide_mutex);
-@@ -115,6 +118,20 @@ static ssize_t my_write_context(struct file *file, char *buf, size_t size)
-     if (likely(current_uid().val < 10000)) {
-         return orig_context_write(file, buf, size);
-     }
-+    /* Stock also leaks here: ksu / ksu_file / lsposed_file are injected
-+     * into live policy at boot, so orig_context_write succeeds for them
-+     * and echoes a canonical context back - exactly the signature Duck
-+     * Detector's "Context validity oracle" reads as bit-pair 11 ("both
-+     * KSU-specific contexts were accepted by live policy").  Non-granted
-+     * apps have no legitimate reason to canonicalise arbitrary contexts
-+     * via /sys/fs/selinux/context from their process context (Android's
-+     * Java/libselinux layer uses selinux_check_access, which takes a
-+     * different path), so for them we return -EINVAL unconditionally.
-+     * The detector's carrier-control write also fails, which collapses
-+     * the oracle to inconclusive rather than exposing ksu/ksu_file. */
-+    if (!ksu_is_allow_uid_for_current(current_uid().val)) {
-+        return -EINVAL;
-+    }
-     char *canon = NULL;
-     u32 sid, len;
-     ssize_t length;
-@@ -153,6 +170,12 @@ static ssize_t my_write_access(struct file *file, char *buf, size_t size)
-     if (likely(current_uid().val < 10000)) {
-         return orig_access_write(file, buf, size);
-     }
-+    /* Same -EINVAL mask as my_write_context: deny all app-level selinuxfs
-+     * AV queries from non-granted callers so the detector cannot tell a
-+     * hidden-but-in-policy type from a truly unknown one. */
-+    if (!ksu_is_allow_uid_for_current(current_uid().val)) {
-+        return -EINVAL;
-+    }
-     char *scon = NULL, *tcon = NULL;
-     u32 ssid, tsid, sconlen, tconlen;
-     u16 tclass;
-@@ -206,6 +229,7 @@ out:
+@@ -206,6 +208,7 @@ out:
  
  static int my_setprocattr(const char *name, void *value, size_t size);
  struct ksu_lsm_hook selinux_setprocattr_hook = KSU_LSM_HOOK_INIT(setprocattr, "selinux_setprocattr", my_setprocattr, 0);
@@ -588,37 +546,7 @@ index 9d4dd6ff..d66811da 100644
  
  /*
   * get the security ID of a set of credentials
-@@ -256,6 +280,29 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
-         goto call_orig;
-     }
- 
-+    /* Only KSU-granted UIDs legitimately need this hook.  For everyone
-+     * else we run stock, but STOCK ITSELF leaks: ksu / ksu_file /
-+     * lsposed_file are injected into live policy at boot (KSU-Next's
-+     * own sepolicy patch is what lets granted apps dyntransition into
-+     * u:r:ksu:s0), so stock selinux_setprocattr parses them, then the
-+     * DYNTRANSITION AVC check denies the transition and returns -EACCES
-+     * - while an unknown type like u:r:magisk:s0 fails the parse itself
-+     * and returns -EINVAL.  Duck Detector reads the EACCES/EINVAL split
-+     * as "privileged context recognised" and raises the SELinux card
-+     * to danger.
-+     *
-+     * Mask it: for non-granted callers, run stock, then translate any
-+     * negative error back to -EINVAL so every unknown-or-denied write
-+     * looks the same (parse-failed) from userspace.  A non-granted app
-+     * cannot legitimately dyntransition anywhere - it would have gotten
-+     * -EACCES from stock anyway - so nothing downstream regresses. */
-+    if (!ksu_is_allow_uid_for_current(current_uid().val)) {
-+        int ret = ((setprocattr_fn)selinux_setprocattr_hook.original)(name, value, size);
-+        if (ret < 0)
-+            return -EINVAL;
-+        return ret;
-+    }
-+
-     struct ksu_task_security_struct *tsec;
-     struct cred *new;
-     u32 mysid = current_sid(), sid = 0, tmp_sid, ptsid;
-@@ -275,8 +322,8 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
+@@ -275,8 +278,8 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
          error = security_context_to_sid_live(value, size, &sid);
          if (error == -EAGAIN) {
              // stale type mark, use the dual parse
@@ -629,7 +557,7 @@ index 9d4dd6ff..d66811da 100644
              if (error2 || error)
                  return error2 ?: error;
          } else if (error) {
-@@ -524,6 +571,288 @@ static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
+@@ -524,6 +527,288 @@ static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
      return ret;
  }
  
@@ -918,7 +846,7 @@ index 9d4dd6ff..d66811da 100644
  static void hook_selinux_status_open();
  static void ksu_selinux_hide_unhook();
  static int ksu_selinux_hide_enable()
-@@ -570,35 +899,33 @@ static int ksu_selinux_hide_enable()
+@@ -570,35 +855,33 @@ static int ksu_selinux_hide_enable()
  
      context_write = &selinux_write_op[SEL_CONTEXT];
      pr_info("selinux_hide: context_write: 0x%lx [%pSb]\n", (unsigned long)*context_write, *context_write);
@@ -962,7 +890,7 @@ index 9d4dd6ff..d66811da 100644
          goto unhook;
      }
  
-@@ -612,8 +939,18 @@ unhook:
+@@ -612,8 +895,18 @@ unhook:
  static void ksu_selinux_hide_unhook()
  {
      int ret;
@@ -983,7 +911,7 @@ index 9d4dd6ff..d66811da 100644
          ret =
              ksu_patch_text(context_write, &orig_context_write, sizeof(orig_context_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
          orig_context_write = NULL;
-@@ -621,14 +958,22 @@ static void ksu_selinux_hide_unhook()
+@@ -621,14 +914,22 @@ static void ksu_selinux_hide_unhook()
              pr_err("selinux_hide: exit: patch_text context_write err: %d\n", ret);
          }
      }
@@ -1008,7 +936,7 @@ index 9d4dd6ff..d66811da 100644
          ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
                               sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
          orig_sel_open_handle_status = NULL;
-@@ -636,7 +981,14 @@ static void ksu_selinux_hide_unhook()
+@@ -636,7 +937,14 @@ static void ksu_selinux_hide_unhook()
              pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
          }
      }
@@ -1024,7 +952,7 @@ index 9d4dd6ff..d66811da 100644
  }
  
  static void ksu_selinux_hide_disable()
-@@ -657,7 +1009,6 @@ static int selinux_hide_feature_set(u64 value)
+@@ -657,7 +965,6 @@ static int selinux_hide_feature_set(u64 value)
      int ret = 0;
      pr_info("selinux_hide: set to %d\n", enable);
      mutex_lock(&selinux_hide_mutex);
@@ -1032,7 +960,7 @@ index 9d4dd6ff..d66811da 100644
      if (enable) {
          if (!ksu_selinux_hide_running) {
              ret = ksu_selinux_hide_enable();
-@@ -671,6 +1022,10 @@ static int selinux_hide_feature_set(u64 value)
+@@ -671,6 +978,10 @@ static int selinux_hide_feature_set(u64 value)
              ksu_selinux_hide_running = false;
          }
      }
@@ -1043,7 +971,7 @@ index 9d4dd6ff..d66811da 100644
      mutex_unlock(&selinux_hide_mutex);
      return ret;
  }
-@@ -713,11 +1068,15 @@ static void hook_selinux_status_open()
+@@ -713,11 +1024,15 @@ static void hook_selinux_status_open()
          }
          sel_open_handle_status_slot = &ops->open;
      }
