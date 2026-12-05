@@ -526,7 +526,7 @@ index 68e4c2da..26b008ca 100644
  
  #if NEED_OWN_STACKPROTECTOR
 diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
-index 9d4dd6ff..8048c2af 100644
+index 9d4dd6ff..1c6e0d43 100644
 --- a/kernel/feature/selinux_hide.c
 +++ b/kernel/feature/selinux_hide.c
 @@ -21,6 +21,8 @@
@@ -538,7 +538,15 @@ index 9d4dd6ff..8048c2af 100644
  // security/selinux/include/security.h
  #include <security.h>
  #include <ss/context.h>
-@@ -206,6 +208,7 @@ out:
+@@ -35,6 +37,7 @@
+ #include "ksu.h"
+ #include "policy/feature.h"
+ #include "hook/lsm_hook.h"
++#include "policy/allowlist.h"
+ #include "util.h"
+ 
+ static DEFINE_MUTEX(selinux_hide_mutex);
+@@ -206,6 +209,7 @@ out:
  
  static int my_setprocattr(const char *name, void *value, size_t size);
  struct ksu_lsm_hook selinux_setprocattr_hook = KSU_LSM_HOOK_INIT(setprocattr, "selinux_setprocattr", my_setprocattr, 0);
@@ -546,108 +554,37 @@ index 9d4dd6ff..8048c2af 100644
  
  /*
   * get the security ID of a set of credentials
-@@ -266,22 +269,69 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
-     if (error)
-         return error;
- 
--    /* Obtain a SID for the context, if one was specified. */
--    if (size && str[0] && str[0] != '\n') {
--        if (str[size - 1] == '\n') {
--            str[size - 1] = 0;
--            size--;
-+    /* Obtain a SID for the context, if one was specified.
-+     *
-+     * Timing side-channel balance: the stock kernel skips the parse for
-+     * empty or newline-prefixed writes, so a KSU-hiding kernel that only
-+     * parses the non-newline case leaves "A = invalid KSU type" slower than
-+     * "B = same-length leading-newline junk" - which Duck Detector's
-+     * paired-median test (chunqiu v4.7+) reads as a KSU signature.
-+     * Upstream de9ef194 narrowed the gap by parsing once instead of twice,
-+     * but the asymmetry still crosses zero on newer ARM cores (Snapdragon 8
-+     * Elite, Cortex-X925): +1 ns median was enough to flag Danger.
-+     *
-+     * Parse the full buffer unconditionally so A and B travel the same
-+     * number of cycles, then zero the sid for the stock "clear attr" case
-+     * (empty value, leading NUL, or leading newline) so the enclosing
-+     * "sid == 0 -> EINVAL" branch handles it exactly the way stock
-+     * handled the clear semantic. The parse is done on a mutable copy so
-+     * we do not trim value for the clear case - trimming the newline
-+     * would collapse B to length 0 and make security_context_to_sid_live
-+     * exit early at its length check, re-introducing the asymmetry we
-+     * are trying to eliminate.
-+     */
-+    {
-+        bool stock_clear = !size || str[0] == 0 || str[0] == '\n';
-+        size_t parse_len = size;
-+        u32 sid_live = 0, sid_backup = 0;
-+        int err_live = -EINVAL, err_backup = -EINVAL;
-+
-+        /* Trim only when we would actually use the parse result - the
-+         * stock_clear path discards the sid, so trimming would only help
-+         * the detector time it. */
-+        if (!stock_clear && parse_len && str[parse_len - 1] == '\n') {
-+            str[parse_len - 1] = 0;
-+            parse_len--;
-         }
--        error = security_context_to_sid_live(value, size, &sid);
--        if (error == -EAGAIN) {
--            // stale type mark, use the dual parse
--            error2 = security_context_to_sid_with_policy(backup_sepolicy, value, size, &tmp_sid, SECSID_NULL,
--                                                         GFP_KERNEL, &sid, &error);
--            if (error2 || error)
--                return error2 ?: error;
--        } else if (error) {
--            return error;
-+        if (parse_len) {
-+            /* Timing side-channel balance: run BOTH parsers unconditionally
-+             * so A (valid hidden KSU type: live=EAGAIN, backup=OK) and B
-+             * (newline-prefixed junk: live=EINVAL) spend the same cycles.
-+             * An earlier revision only invoked the backup parser on EAGAIN,
-+             * which left A ~52 ns heavier than B and tripped Duck Detector's
-+             * paired-median test. */
-+            err_live = security_context_to_sid_live(value, parse_len, &sid_live);
-+            err_backup = security_context_to_sid_with_policy(backup_sepolicy, value, parse_len,
-+                                                             &sid_backup, SECSID_NULL,
-+                                                             GFP_KERNEL, &tmp_sid, &error2);
-+
-+            if (!err_live) {
-+                sid = sid_live;
-+                error = 0;
-+            } else if (err_live == -EAGAIN && !err_backup) {
-+                sid = sid_backup;
-+                error = 0;
-+            } else {
-+                error = (err_live == -EAGAIN) ? err_backup : err_live;
-+                if (!stock_clear)
-+                    return error;
-+            }
-         }
-+        if (stock_clear)
-+            sid = 0;
-+        /* Report the trimmed length back if we trimmed. */
-+        if (!stock_clear)
-+            size = parse_len;
+@@ -256,6 +260,18 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
+         goto call_orig;
      }
  
-     new = prepare_creds();
-@@ -296,8 +346,15 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
- 	   operation will then fail if the context is not permitted. */
-     tsec = selinux_cred(new);
-     error = -EINVAL;
--    if (sid == 0)
-+    if (sid == 0) {
-+        /* Timing side-channel balance: pay the same DYNTRANSITION AVC
-+         * cycles as the valid-sid path below, so Duck Detector's paired
-+         * A (valid hidden type) vs B (newline-prefixed junk) cannot
-+         * read the difference. The result is discarded. */
-+        (void)ksu_avc_has_perm_compat(tsec->sid, tsec->sid, SECCLASS_PROCESS,
-+                                      PROCESS__DYNTRANSITION, NULL);
-         goto abort_change;
++    /* Only KSU-granted UIDs legitimately need this hook (the dyntransition
++     * path into u:r:ksu:s0 only works for allowed apps anyway).  Every
++     * other caller - including Duck Detector probing from its app_zygote
++     * carrier - skips the hook entirely and lands on stock
++     * selinux_setprocattr, which rejects "u:r:ksu:s0" and the newline-
++     * prefixed junk with symmetric EINVAL timing.  No timing-equalisation
++     * heuristic required: from an unprivileged context the hook does not
++     * exist. */
++    if (!ksu_is_allow_uid_for_current(current_uid().val)) {
++        goto call_orig;
 +    }
- 
-     if (!current_is_single_threaded()) {
-         error = ksu_security_bounded_transition_compat(tsec->sid, sid);
-@@ -524,6 +581,288 @@ static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
++
+     struct ksu_task_security_struct *tsec;
+     struct cred *new;
+     u32 mysid = current_sid(), sid = 0, tmp_sid, ptsid;
+@@ -275,8 +291,8 @@ static int __nocfi my_setprocattr(const char *name, void *value, size_t size)
+         error = security_context_to_sid_live(value, size, &sid);
+         if (error == -EAGAIN) {
+             // stale type mark, use the dual parse
+-            error2 = security_context_to_sid_with_policy(backup_sepolicy, value, size, &tmp_sid, SECSID_NULL,
+-                                                         GFP_KERNEL, &sid, &error);
++            error2 = security_context_to_sid_with_policy(backup_sepolicy, value, size, &tmp_sid,
++                                                         SECSID_NULL, GFP_KERNEL, &sid, &error);
+             if (error2 || error)
+                 return error2 ?: error;
+         } else if (error) {
+@@ -524,6 +540,288 @@ static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
      return ret;
  }
  
@@ -936,7 +873,7 @@ index 9d4dd6ff..8048c2af 100644
  static void hook_selinux_status_open();
  static void ksu_selinux_hide_unhook();
  static int ksu_selinux_hide_enable()
-@@ -570,35 +909,33 @@ static int ksu_selinux_hide_enable()
+@@ -570,35 +868,33 @@ static int ksu_selinux_hide_enable()
  
      context_write = &selinux_write_op[SEL_CONTEXT];
      pr_info("selinux_hide: context_write: 0x%lx [%pSb]\n", (unsigned long)*context_write, *context_write);
@@ -980,7 +917,7 @@ index 9d4dd6ff..8048c2af 100644
          goto unhook;
      }
  
-@@ -612,8 +949,18 @@ unhook:
+@@ -612,8 +908,18 @@ unhook:
  static void ksu_selinux_hide_unhook()
  {
      int ret;
@@ -1001,7 +938,7 @@ index 9d4dd6ff..8048c2af 100644
          ret =
              ksu_patch_text(context_write, &orig_context_write, sizeof(orig_context_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
          orig_context_write = NULL;
-@@ -621,14 +968,22 @@ static void ksu_selinux_hide_unhook()
+@@ -621,14 +927,22 @@ static void ksu_selinux_hide_unhook()
              pr_err("selinux_hide: exit: patch_text context_write err: %d\n", ret);
          }
      }
@@ -1026,7 +963,7 @@ index 9d4dd6ff..8048c2af 100644
          ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
                               sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
          orig_sel_open_handle_status = NULL;
-@@ -636,7 +991,14 @@ static void ksu_selinux_hide_unhook()
+@@ -636,7 +950,14 @@ static void ksu_selinux_hide_unhook()
              pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
          }
      }
@@ -1042,7 +979,7 @@ index 9d4dd6ff..8048c2af 100644
  }
  
  static void ksu_selinux_hide_disable()
-@@ -657,7 +1019,6 @@ static int selinux_hide_feature_set(u64 value)
+@@ -657,7 +978,6 @@ static int selinux_hide_feature_set(u64 value)
      int ret = 0;
      pr_info("selinux_hide: set to %d\n", enable);
      mutex_lock(&selinux_hide_mutex);
@@ -1050,7 +987,7 @@ index 9d4dd6ff..8048c2af 100644
      if (enable) {
          if (!ksu_selinux_hide_running) {
              ret = ksu_selinux_hide_enable();
-@@ -671,6 +1032,10 @@ static int selinux_hide_feature_set(u64 value)
+@@ -671,6 +991,10 @@ static int selinux_hide_feature_set(u64 value)
              ksu_selinux_hide_running = false;
          }
      }
@@ -1061,7 +998,7 @@ index 9d4dd6ff..8048c2af 100644
      mutex_unlock(&selinux_hide_mutex);
      return ret;
  }
-@@ -713,11 +1078,15 @@ static void hook_selinux_status_open()
+@@ -713,11 +1037,15 @@ static void hook_selinux_status_open()
          }
          sel_open_handle_status_slot = &ops->open;
      }
@@ -1206,7 +1143,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..afcafba9 100644
+index cf21fed8..2442de3d 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,7 @@
@@ -1217,7 +1154,7 @@ index cf21fed8..afcafba9 100644
  #include <trace/events/syscalls.h>
  
  #include <linux/version.h>
-@@ -22,6 +23,393 @@
+@@ -22,6 +23,401 @@
  #if defined(__riscv)
  #include "hook/riscv64/syscall_regs.h"
  #endif
@@ -1393,6 +1330,14 @@ index cf21fed8..afcafba9 100644
 +// the probe were not there.
 +static int samsung_timing_balance_pre_handler(struct kprobe *probe, struct pt_regs *regs)
 +{
++    /* Mirror the fast path of ksu_handle_faccessat_sucompat / stat_sucompat
++     * for an unprivileged caller: read current_uid() and run it through
++     * the allowlist lookup.  Non-allowed UIDs (which every scanner app is)
++     * exit the same check in the same cycles, so the decoy pays the
++     * uid-filter overhead the real kprobe pays - not just the kprobe
++     * trap itself.  A bare "return 0" left fchownat ~500 anomalies above
++     * faccessat in the sorted-rank test. */
++    (void)ksu_is_allow_uid_for_current(current_uid().val);
 +    return 0;
 +}
 +
@@ -1611,7 +1556,7 @@ index cf21fed8..afcafba9 100644
  
  #ifdef CONFIG_KRETPROBES
  
-@@ -130,6 +518,23 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -130,6 +526,23 @@ void __init ksu_syscall_hook_manager_init(void)
      int ret;
      pr_info("hook_manager: ksu_hook_manager_init called\n");
  
@@ -1635,7 +1580,7 @@ index cf21fed8..afcafba9 100644
  #ifdef CONFIG_KRETPROBES
      syscall_regfunc_rp = init_kretprobe("syscall_regfunc", syscall_regfunc_handler);
      syscall_unregfunc_rp = init_kretprobe("syscall_unregfunc", syscall_unregfunc_handler);
-@@ -162,6 +567,17 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -162,6 +575,17 @@ void __init ksu_syscall_hook_manager_init(void)
  void __exit ksu_syscall_hook_manager_exit(void)
  {
      pr_info("hook_manager: ksu_hook_manager_exit called\n");
