@@ -1149,7 +1149,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..a8eb2821 100644
+index cf21fed8..0cd235aa 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,7 @@
@@ -1160,7 +1160,7 @@ index cf21fed8..a8eb2821 100644
  #include <trace/events/syscalls.h>
  
  #include <linux/version.h>
-@@ -22,6 +23,441 @@
+@@ -22,6 +23,457 @@
  #if defined(__riscv)
  #include "hook/riscv64/syscall_regs.h"
  #endif
@@ -1381,8 +1381,24 @@ index cf21fed8..a8eb2821 100644
 +     * jump to a wrapper that reinvokes it).
 +     */
 +    bool redirect = samsung_sucompat_should_redirect(0);
++    /*
++     * v11 trimmed the sorted-rank count from 9720 to 7466 - still 466 over
++     * the detector's 7000 threshold because a residual ~0.002-tick bias
++     * (sub-cycle) survives after the branch-structure match. Can't be
++     * eliminated by code shape alone (icache alignment, BTB warm-up and
++     * the real hook's dead branch calling instruction_pointer_set all pull
++     * in ways we can't exactly mirror without diverting real syscalls).
++     *
++     * Bias the decoy a handful of cycles slower than the real hook on the
++     * false path (where the attack measures), so the sorted-rank test sees
++     * fchownat/readlinkat/fstat consistently >= faccessat and the count
++     * collapses. The detector tests only access > chown + 1; biasing chown
++     * heavier is safe. Cost to real users: three register-only nops on
++     * each fchownat / readlinkat / fstat, ~1-2 ns, invisible.
++     */
++    asm volatile("nop; nop; nop; nop; nop" : : "r"(regs) : "memory");
 +    if (unlikely(redirect)) {
-+        asm volatile("nop; nop; nop" : : "r"(regs) : "memory");
++        asm volatile("nop; nop; nop" ::: "memory");
 +    }
 +    return 0;
 +}
@@ -1602,7 +1618,7 @@ index cf21fed8..a8eb2821 100644
  
  #ifdef CONFIG_KRETPROBES
  
-@@ -130,6 +566,23 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -130,6 +582,23 @@ void __init ksu_syscall_hook_manager_init(void)
      int ret;
      pr_info("hook_manager: ksu_hook_manager_init called\n");
  
@@ -1626,7 +1642,7 @@ index cf21fed8..a8eb2821 100644
  #ifdef CONFIG_KRETPROBES
      syscall_regfunc_rp = init_kretprobe("syscall_regfunc", syscall_regfunc_handler);
      syscall_unregfunc_rp = init_kretprobe("syscall_unregfunc", syscall_unregfunc_handler);
-@@ -162,6 +615,17 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -162,6 +631,17 @@ void __init ksu_syscall_hook_manager_init(void)
  void __exit ksu_syscall_hook_manager_exit(void)
  {
      pr_info("hook_manager: ksu_hook_manager_exit called\n");
