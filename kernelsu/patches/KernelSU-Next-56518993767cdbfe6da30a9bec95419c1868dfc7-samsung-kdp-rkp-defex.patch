@@ -1149,7 +1149,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..5fe57567 100644
+index cf21fed8..a8eb2821 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,7 @@
@@ -1160,7 +1160,7 @@ index cf21fed8..5fe57567 100644
  #include <trace/events/syscalls.h>
  
  #include <linux/version.h>
-@@ -22,6 +23,409 @@
+@@ -22,6 +23,441 @@
  #if defined(__riscv)
  #include "hook/riscv64/syscall_regs.h"
  #endif
@@ -1345,13 +1345,45 @@ index cf21fed8..5fe57567 100644
 +// the probe were not there.
 +static int samsung_timing_balance_pre_handler(struct kprobe *probe, struct pt_regs *regs)
 +{
-+    /* Call the real redirect check (now noinline above) so the decoy pays the
-+     * exact same function-call overhead as every real faccessat / newfstatat /
-+     * statx / faccessat2 hook. The argument is any non-bypass syscall number -
-+     * for the attacker's caller (unprivileged, not in the allowlist) the
-+     * function returns false and the decoy falls straight through to return 0,
-+     * mirroring the real hook's return-0 branch cycle for cycle. */
-+    (void)samsung_sucompat_should_redirect(0);
++    /*
++     * Match the real faccessat / newfstatat / statx / faccessat2 pre_handlers
++     * byte for byte on the path the sorted-rank timing attack actually
++     * measures (should_redirect() returning false for an unprivileged
++     * caller).
++     *
++     * The real pre_handler compiles to:
++     *   stp x29,x30,[sp,#-N]!
++     *   str x1, [sp, #...]           ; spill `regs` across the bl
++     *   mov w0, #__NR_faccessat
++     *   bl  samsung_sucompat_should_redirect
++     *   cbz w0, .Lret0               ; branch on the detector's uid
++     *   ldr x1, [sp, #...]           ; restore `regs`
++     *   mov x0, <samsung_sucompat_faccessat>
++     *   bl  instruction_pointer_set
++     *   mov w0, #1
++     *   ...; ret
++     *  .Lret0:
++     *   mov w0, #0
++     *   ...; ret
++     *
++     * Previously the decoy did only `bl should_redirect; mov w0, #0; ret`,
++     * so it missed the `str x1 spill` and the `cbz` - a ~1-instruction /
++     * ~0.005-tick gap per trap that the sort-rank test aggregated into
++     * 9720/10000 anomalies.
++     *
++     * We call should_redirect() with an arbitrary non-bypass placeholder and
++     * put a never-taken dead branch behind an `if (redirect)` test that uses
++     * `regs` through an asm sink. That forces the compiler to spill `regs`
++     * and emit the cbz, while guaranteeing the decoy NEVER returns 1 - so an
++     * allowlisted caller running fchownat / readlinkat / fstat still has
++     * their real syscall executed by the kernel (returning 1 would skip
++     * the real syscall and is only correct on the real hooks because they
++     * jump to a wrapper that reinvokes it).
++     */
++    bool redirect = samsung_sucompat_should_redirect(0);
++    if (unlikely(redirect)) {
++        asm volatile("nop; nop; nop" : : "r"(regs) : "memory");
++    }
 +    return 0;
 +}
 +
@@ -1570,7 +1602,7 @@ index cf21fed8..5fe57567 100644
  
  #ifdef CONFIG_KRETPROBES
  
-@@ -130,6 +534,23 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -130,6 +566,23 @@ void __init ksu_syscall_hook_manager_init(void)
      int ret;
      pr_info("hook_manager: ksu_hook_manager_init called\n");
  
@@ -1594,7 +1626,7 @@ index cf21fed8..5fe57567 100644
  #ifdef CONFIG_KRETPROBES
      syscall_regfunc_rp = init_kretprobe("syscall_regfunc", syscall_regfunc_handler);
      syscall_unregfunc_rp = init_kretprobe("syscall_unregfunc", syscall_unregfunc_handler);
-@@ -162,6 +583,17 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -162,6 +615,17 @@ void __init ksu_syscall_hook_manager_init(void)
  void __exit ksu_syscall_hook_manager_exit(void)
  {
      pr_info("hook_manager: ksu_hook_manager_exit called\n");
