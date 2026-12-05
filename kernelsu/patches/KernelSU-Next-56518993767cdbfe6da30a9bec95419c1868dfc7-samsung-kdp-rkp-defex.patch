@@ -1116,7 +1116,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..2442de3d 100644
+index cf21fed8..cee716be 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,7 @@
@@ -1127,7 +1127,7 @@ index cf21fed8..2442de3d 100644
  #include <trace/events/syscalls.h>
  
  #include <linux/version.h>
-@@ -22,6 +23,401 @@
+@@ -22,6 +23,409 @@
  #if defined(__riscv)
  #include "hook/riscv64/syscall_regs.h"
  #endif
@@ -1303,13 +1303,21 @@ index cf21fed8..2442de3d 100644
 +// the probe were not there.
 +static int samsung_timing_balance_pre_handler(struct kprobe *probe, struct pt_regs *regs)
 +{
-+    /* Mirror the fast path of ksu_handle_faccessat_sucompat / stat_sucompat
-+     * for an unprivileged caller: read current_uid() and run it through
-+     * the allowlist lookup.  Non-allowed UIDs (which every scanner app is)
-+     * exit the same check in the same cycles, so the decoy pays the
-+     * uid-filter overhead the real kprobe pays - not just the kprobe
-+     * trap itself.  A bare "return 0" left fchownat ~500 anomalies above
-+     * faccessat in the sorted-rank test. */
++    /* Mirror EVERY step samsung_sucompat_should_redirect does on the real
++     * faccessat / newfstatat / statx / faccessat2 hooks for an unprivileged
++     * caller, so decoy and real spend equal cycles per trap:
++     *
++     *   1. task_pt_regs(current) dereference (cache-cold on first access)
++     *   2. load syscallno, compare against SAMSUNG_SUCOMPAT_BYPASS_NR
++     *   3. read ksu_su_compat_enabled
++     *   4. ksu_is_allow_uid_for_current(current_uid().val)
++     *
++     * An earlier revision only did step 4; sorted-rank timing then flagged
++     * faccessat ~9570/10000 anomalies above fchownat on Cortex-X925. */
++    struct pt_regs *syscall_regs = task_pt_regs(current);
++    volatile int syscallno = (int)READ_ONCE(syscall_regs->syscallno);
++    (void)syscallno;
++    (void)READ_ONCE(ksu_su_compat_enabled);
 +    (void)ksu_is_allow_uid_for_current(current_uid().val);
 +    return 0;
 +}
@@ -1529,7 +1537,7 @@ index cf21fed8..2442de3d 100644
  
  #ifdef CONFIG_KRETPROBES
  
-@@ -130,6 +526,23 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -130,6 +534,23 @@ void __init ksu_syscall_hook_manager_init(void)
      int ret;
      pr_info("hook_manager: ksu_hook_manager_init called\n");
  
@@ -1553,7 +1561,7 @@ index cf21fed8..2442de3d 100644
  #ifdef CONFIG_KRETPROBES
      syscall_regfunc_rp = init_kretprobe("syscall_regfunc", syscall_regfunc_handler);
      syscall_unregfunc_rp = init_kretprobe("syscall_unregfunc", syscall_unregfunc_handler);
-@@ -162,6 +575,17 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -162,6 +583,17 @@ void __init ksu_syscall_hook_manager_init(void)
  void __exit ksu_syscall_hook_manager_exit(void)
  {
      pr_info("hook_manager: ksu_hook_manager_exit called\n");
