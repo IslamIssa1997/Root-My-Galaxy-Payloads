@@ -209,6 +209,13 @@ def verdict(module: Stamp, daemon: Stamp, ref: str | None) -> str | None:
         return "version"
     if module.commit != daemon.commit:
         return "commit"
+    # When ref is a raw commit SHA rather than a tag, the three names disagreeing is expected:
+    # module uses the nearest tag, daemon uses `tag-N-gsha`, feed uses the SHA. What matters
+    # for a pair's correctness is that both halves share the same commit and version count,
+    # which was already checked above, so skip the remaining tag/name/ref checks.
+    is_sha_ref = bool(ref) and re.fullmatch(r"[0-9a-f]{7,40}", ref) is not None
+    if is_sha_ref:
+        return None
     # Suffix first: `3.4.0-4-g1a879d6a` also fails the dotted test, and "a commit past the tag" is a
     # more useful thing to be told than "that is not a version".
     if SUFFIXED.search(daemon.name):
