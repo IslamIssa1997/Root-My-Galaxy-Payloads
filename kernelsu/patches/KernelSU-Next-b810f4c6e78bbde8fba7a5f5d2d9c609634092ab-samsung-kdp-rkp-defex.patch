@@ -1782,7 +1782,7 @@ index 1a76dbd7..324a1364 100644
 +    ksu_samsung_defex_sync_current();
  }
 diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
-index 56b5ca7f..30854ba3 100644
+index 3fa0c03f..b2c172bc 100644
 --- a/kernel/supercall/dispatch.c
 +++ b/kernel/supercall/dispatch.c
 @@ -47,10 +47,13 @@ static int do_grant_root(void __user *arg)
