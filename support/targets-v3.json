@@ -1190,10 +1190,10 @@
         "sha256": "9cd1958da90053d5a7acc7f305ddaff49494611d0b020900ee12477537f674e5"
       },
       "kernelsu": {
-        "url": "https://raw.githubusercontent.com/rushiranpise/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-pa3q-S938BXXSEDZL1-kdp",
-        "size": 4283544,
-        "sha256": "dc3589e2d80b912183a9f5586ac9467efbb00dce8eab7aa41bada5e376fdca63",
-        "version": "3.4.2"
+        "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-pa3q-S938BXXSEDZL1-kdp",
+        "size": 4366000,
+        "sha256": "e464b70f8cf596fce1e4cc733c83832f093399ab669ee3194c32a3793b409cdf",
+        "version": "b810f4c6e78bbde8fba7a5f5d2d9c609634092ab"
       }
     },
     {
