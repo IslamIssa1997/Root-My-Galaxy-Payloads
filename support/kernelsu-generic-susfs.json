@@ -8,8 +8,8 @@
       ],
       "daemon": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-generic-susfs-android15-6.6",
-        "size": 7687016,
-        "sha256": "a00f6550f8d9ee4479d1624daca19c52392c80cca29d0a894a1056b6a972a424",
+        "size": 7689960,
+        "sha256": "4587334b15126699c0875135c5d2861b6d7994bcf957706b3f8cf06e7c02c1b9",
         "version": "24333d04015b1ff00cfca94da4d2273d35cb6490"
       },
       "susfs": true
