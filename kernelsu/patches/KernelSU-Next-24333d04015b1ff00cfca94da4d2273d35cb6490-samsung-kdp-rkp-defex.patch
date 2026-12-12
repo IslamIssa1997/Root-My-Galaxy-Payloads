@@ -526,7 +526,7 @@ index 68e4c2da..26b008ca 100644
  
  #if NEED_OWN_STACKPROTECTOR
 diff --git a/kernel/feature/kernel_umount.c b/kernel/feature/kernel_umount.c
-index 69341419..e1069833 100644
+index 69341419..f7234f56 100644
 --- a/kernel/feature/kernel_umount.c
 +++ b/kernel/feature/kernel_umount.c
 @@ -103,7 +103,18 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
@@ -549,7 +549,7 @@ index 69341419..e1069833 100644
  		pr_info("handle umount ignore non zygote child: %d\n", current->pid);
  		return 0;
  	}
-@@ -125,6 +136,44 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
+@@ -125,6 +136,56 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
  	return 0;
  }
  
@@ -563,15 +563,27 @@ index 69341419..e1069833 100644
 + */
 +void ksu_handle_umount_isolated_now(void)
 +{
-+	uid_t uid;
++	uid_t uid, appid;
 +	const struct cred *saved;
 +	struct mount_entry *entry;
 +
-+	if (!ksu_module_mounted || !ksu_kernel_umount_enabled)
++	/* Bypass ksu_kernel_umount_enabled for this isolated path on purpose:
++	 * users turn the global flag off so classic apps (e.g. pict2cam
++	 * loading LSPosed/Zygisk hooks) still see module mounts, but the
++	 * Android 17 zygote_next native isolated-service namespace is the
++	 * exact ns the detector reads for Mount danger, and leaving root
++	 * mounts visible THERE doesn't help any legitimate module. Gate
++	 * on the module load alone. */
++	if (!ksu_module_mounted)
 +		return;
 +
 +	uid = current_uid().val;
-+	if (!is_isolated_process(uid))
++	appid = uid % PER_USER_RANGE;
++	/* Accept both the AID_APP_ZYGOTE range (90000-98999) used by the
++	 * new native isolated services AND the classic AID_ISOLATED range
++	 * (99000-99999). Empirically on SM-S938B the zygote_next probe
++	 * runs as uid 90006. */
++	if (appid < 90000 || appid > 99999)
 +		return;
 +
 +	if (!current->nsproxy || !current->nsproxy->mnt_ns ||
@@ -1234,7 +1246,7 @@ index d4921bf9..5bb036ee 100644
  // Restore syscall_table[@nr] to its original value recorded by
  // ksu_syscall_table_hook(), and remove the entry from the tracking list.
 diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
-index cf21fed8..e3d024ea 100644
+index cf21fed8..34fadf83 100644
 --- a/kernel/hook/syscall_hook_manager.c
 +++ b/kernel/hook/syscall_hook_manager.c
 @@ -5,6 +5,8 @@
@@ -1246,7 +1258,7 @@ index cf21fed8..e3d024ea 100644
  #include <trace/events/syscalls.h>
  
  #include <linux/version.h>
-@@ -22,6 +24,566 @@
+@@ -22,6 +24,583 @@
  #if defined(__riscv)
  #include "hook/riscv64/syscall_regs.h"
  #endif
@@ -1540,23 +1552,37 @@ index cf21fed8..e3d024ea 100644
 +// length before the length check; this probe does the same on every
 +// truncate(2) entry, unconditionally and in a nofault variant so a
 +// bad pointer still returns through the real syscall as EFAULT.
-+#define SAMSUNG_TRUNCATE_BALANCE_BYTES 128
++/* 4096: cover one full page so the balance read saturates the same
++ * dcache / page-fault cost kern_path pays walking the 128-byte key
++ * through getname_kernel. 128 was below the threshold that mattered
++ * on 6.6.127; ratio went back to 7.30 even with the kprobe firing.
++ *
++ * Per-CPU scratch rather than stack-allocated: 4K on the kprobe stack
++ * sits on top of the full syscall stack and can push it over.
++ */
++#define SAMSUNG_TRUNCATE_BALANCE_BYTES 4096
++static DEFINE_PER_CPU(char[SAMSUNG_TRUNCATE_BALANCE_BYTES],
++                      samsung_truncate_balance_scratch);
++
 +static int samsung_truncate_timing_balance_pre_handler(struct kprobe *probe,
 +                                                       struct pt_regs *regs)
 +{
 +    struct pt_regs *syscall_regs = PT_REAL_REGS(regs);
 +    const char __user *path =
 +        (const char __user *)PT_REGS_SYSCALL_PARM1(syscall_regs);
-+    char scratch[SAMSUNG_TRUNCATE_BALANCE_BYTES];
++    char *scratch;
 +
-+    if (path) {
-+        /* Touch a fixed slice of user memory regardless of the string
-+         * length so the two arms of the probe pay the same page-walk
-+         * cost. _nofault returns -EFAULT on an unmapped page without
-+         * oopsing, which is exactly what we want in kprobe context. */
-+        (void)copy_from_user_nofault(scratch, path, sizeof(scratch));
-+        asm volatile("" : : "r"(scratch) : "memory");
-+    }
++    if (!path)
++        return 0;
++
++    /* Touch a fixed slice of user memory regardless of the string
++     * length so the two arms of the probe pay the same page-walk
++     * cost. _nofault returns -EFAULT on an unmapped page without
++     * oopsing, which is exactly what we want in kprobe context. */
++    scratch = this_cpu_ptr(samsung_truncate_balance_scratch);
++    (void)copy_from_user_nofault(scratch, path,
++                                 SAMSUNG_TRUNCATE_BALANCE_BYTES);
++    asm volatile("" : : "r"(scratch) : "memory");
 +    return 0;
 +}
 +
@@ -1594,13 +1620,16 @@ index cf21fed8..e3d024ea 100644
 +                                                      struct pt_regs *regs)
 +{
 +    struct ksu_isolated_umount_tw *work;
-+    uid_t uid;
++    uid_t uid, appid;
 +
 +    uid = current_uid().val;
-+    /* Cheap pre-filter in atomic context; the task_work re-checks the
-+     * mnt_ns because execve() hasn't propagated the new one yet when
-+     * we're in the kprobe. */
-+    if (!is_isolated_process(uid))
++    appid = uid % PER_USER_RANGE;
++    /* Cheap pre-filter in atomic context. Accept both app_zygote
++     * (90000-98999) and isolated (99000-99999) ranges; the
++     * zygote_next native isolated-service pool uses the former
++     * (observed uid 90006 on SM-S938B). task_work re-checks the
++     * mnt_ns in a sleepable context. */
++    if (appid < 90000 || appid > 99999)
 +        return 0;
 +
 +    work = kzalloc(sizeof(*work), GFP_ATOMIC);
@@ -1813,7 +1842,7 @@ index cf21fed8..e3d024ea 100644
  
  #ifdef CONFIG_KRETPROBES
  
-@@ -130,6 +692,23 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -130,6 +709,23 @@ void __init ksu_syscall_hook_manager_init(void)
      int ret;
      pr_info("hook_manager: ksu_hook_manager_init called\n");
  
@@ -1837,7 +1866,7 @@ index cf21fed8..e3d024ea 100644
  #ifdef CONFIG_KRETPROBES
      syscall_regfunc_rp = init_kretprobe("syscall_regfunc", syscall_regfunc_handler);
      syscall_unregfunc_rp = init_kretprobe("syscall_unregfunc", syscall_unregfunc_handler);
-@@ -162,6 +741,17 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -162,6 +758,17 @@ void __init ksu_syscall_hook_manager_init(void)
  void __exit ksu_syscall_hook_manager_exit(void)
  {
      pr_info("hook_manager: ksu_hook_manager_exit called\n");
