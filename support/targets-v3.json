@@ -90,6 +90,28 @@
       }
     },
     {
+      "payloadId": "pa3q-S938BXXSEDZL1-cve-2026-98260-ksun-susfs",
+      "displayName": "Galaxy S25 Ultra (International) | S938BXXSEDZL1 | CVE-2026-98260 | KernelSU-Next + SUSFS",
+      "models": [
+        "SM-S938B"
+      ],
+      "kernelVersions": [
+        "6.6.127-android15-8-p51d15ae-abogkiS938BXXSEDZL1-4k"
+      ],
+      "flavor": "kernelsu-next",
+      "exploit": {
+        "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/artifacts/pa3q-S938BXXSEDZL1/cve-2026-98260-app.so",
+        "size": 4448816,
+        "sha256": "01f04651cb364f105a97e4fb1374ab4c31f1c74a0f62979d9b6be3cb52852fe7"
+      },
+      "kernelsu": {
+        "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-generic-susfs-android15-6.6",
+        "size": 7687016,
+        "sha256": "a00f6550f8d9ee4479d1624daca19c52392c80cca29d0a894a1056b6a972a424",
+        "version": "24333d04015b1ff00cfca94da4d2273d35cb6490"
+      }
+    },
+    {
       "payloadId": "pa3q-S9380ZHSFDZL1-cve-2026-98260-ksun",
       "displayName": "Galaxy S25 Ultra (Hong Kong) | S9380ZHSFDZL1 | CVE-2026-98260 | KernelSU-Next 3.4.2",
       "models": [
