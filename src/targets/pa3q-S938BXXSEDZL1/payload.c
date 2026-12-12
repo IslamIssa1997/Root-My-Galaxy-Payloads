@@ -148,6 +148,10 @@ static int write_action(const char *pkg)
         "echo \"start uid=$(id -u) ctx=$(cat /proc/self/attr/current "
         "2>/dev/null) enforce=$(getenforce 2>/dev/null)\"\n"
         "unshare -m sh -c '\n"
+        /* Toybox unshare on Android does not set propagation to private, so
+         * the inherited peer group from init propagates our bind back out.
+         * Make rprivate before the bind to keep it scoped to this ns. */
+        "  mount --make-rprivate / 2>/dev/null\n"
         "  mount --bind %s /system/bin/logcat || { echo mount_failed; "
         "exit 11; }\n"
         "  echo \"bind mounted kdp\"\n"
