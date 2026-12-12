@@ -133,13 +133,17 @@ ifneq ($(filter pa3q-S938U1UEUDDZJB pa3q-S938U1UESEDZK6 pa3q-S938U1UESEDZL3 pa3q
 TIMER_SRC := src/targets/$(TARGET)/cve98260/timer.c
 TIMER_BIN := $(OUTDIR)/cve-2026-98260-timer
 UHEXEC_BIN := src/targets/$(TARGET)/cve98260/uhexec
+NSBIND_SRC := src/targets/$(TARGET)/cve98260/nsbind_exec.c
+NSBIND_BIN := $(OUTDIR)/cve-2026-98260-nsbind
 TIMER_BLOB := $(OUTDIR)/cve-2026-98260-timer-blob.S
 UHEXEC_BLOB := $(OUTDIR)/cve-2026-98260-uhexec-blob.S
+NSBIND_BLOB := $(OUTDIR)/cve-2026-98260-nsbind-blob.S
 TARGET_CFLAGS += -Isrc/targets/$(TARGET) -Isrc/targets/$(TARGET)/cve98260
 APP_PRELOAD_SRCS := \
   src/targets/$(TARGET)/payload.c \
   $(TIMER_BLOB) \
-  $(UHEXEC_BLOB)
+  $(UHEXEC_BLOB) \
+  $(NSBIND_BLOB)
 PRELOAD_SRCS := $(APP_PRELOAD_SRCS)
 APP_RELEASE_OPT := -O2
 APP_RELEASE_LINK_FLAGS := -Wl,--gc-sections -Wl,--icf=all -s
@@ -148,11 +152,18 @@ $(TIMER_BIN): $(TIMER_SRC) | $(OUTDIR)
 	$(TARGET_CC) -O2 -std=gnu11 -static -ffunction-sections \
 	  -fdata-sections $< -o $@
 
+$(NSBIND_BIN): $(NSBIND_SRC) | $(OUTDIR)
+	$(TARGET_CC) -O2 -std=gnu11 -static -ffunction-sections \
+	  -fdata-sections $< -o $@
+
 $(TIMER_BLOB): $(TIMER_BIN) | $(OUTDIR)
 	printf '.section .rodata\n.global cve98260_timer_start\ncve98260_timer_start:\n.incbin "%s"\n.global cve98260_timer_end\ncve98260_timer_end:\n' "$<" > $@
 
 $(UHEXEC_BLOB): $(UHEXEC_BIN) | $(OUTDIR)
 	printf '.section .rodata\n.global cve98260_uhexec_start\ncve98260_uhexec_start:\n.incbin "%s"\n.global cve98260_uhexec_end\ncve98260_uhexec_end:\n' "$<" > $@
+
+$(NSBIND_BLOB): $(NSBIND_BIN) | $(OUTDIR)
+	printf '.section .rodata\n.global cve98260_nsbind_start\ncve98260_nsbind_start:\n.incbin "%s"\n.global cve98260_nsbind_end\ncve98260_nsbind_end:\n' "$<" > $@
 endif
 
 COMMON_CFLAGS := \
