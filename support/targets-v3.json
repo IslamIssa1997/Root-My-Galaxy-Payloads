@@ -79,8 +79,8 @@
       "flavor": "kernelsu-next",
       "exploit": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/artifacts/pa3q-S938BXXSEDZL1/cve-2026-98260-app.so",
-        "size": 4448408,
-        "sha256": "9cd1958da90053d5a7acc7f305ddaff49494611d0b020900ee12477537f674e5"
+        "size": 4448816,
+        "sha256": "01f04651cb364f105a97e4fb1374ab4c31f1c74a0f62979d9b6be3cb52852fe7"
       },
       "kernelsu": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-pa3q-S938BXXSEDZL1-kdp",
@@ -101,8 +101,8 @@
       "flavor": "kernelsu-next",
       "exploit": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/artifacts/pa3q-S938BXXSEDZL1/cve-2026-98260-app.so",
-        "size": 4448408,
-        "sha256": "9cd1958da90053d5a7acc7f305ddaff49494611d0b020900ee12477537f674e5"
+        "size": 4448816,
+        "sha256": "01f04651cb364f105a97e4fb1374ab4c31f1c74a0f62979d9b6be3cb52852fe7"
       },
       "kernelsu": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-generic-susfs-android15-6.6",
