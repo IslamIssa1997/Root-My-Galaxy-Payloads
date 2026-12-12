@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "generic": [
+    {
+      "flavor": "kernelsu-next",
+      "kmis": [
+        "android15-6.6"
+      ],
+      "daemon": {
+        "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-generic-susfs-android15-6.6",
+        "size": 7686632,
+        "sha256": "94933f364e6c273a068f013dd2ade0deb678f6779d2d285dd61bf22b77bf521d",
+        "version": "233dc619bd3af48e7007864228655d8cbe3f6458"
+      },
+      "susfs": true
+    }
+  ]
+}
