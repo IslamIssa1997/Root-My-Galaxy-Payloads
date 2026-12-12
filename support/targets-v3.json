@@ -84,8 +84,8 @@
       },
       "kernelsu": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-pa3q-S938BXXSEDZL1-kdp",
-        "size": 4371216,
-        "sha256": "770e5b5caafcabdb84f184e66e3f66714379f7174fd9abe1ff546eaee53b1561",
+        "size": 4448816,
+        "sha256": "5deeed830231979eb6ed496384e4867ac7c93f1a2ac62f38e3193ff3979a5e2e",
         "version": "24333d04015b1ff00cfca94da4d2273d35cb6490"
       }
     },
@@ -106,8 +106,8 @@
       },
       "kernelsu": {
         "url": "https://raw.githubusercontent.com/IslamIssa1997/Root-My-Galaxy-Payloads/main/kernelsu/ksud-next-generic-susfs-android15-6.6",
-        "size": 7689960,
-        "sha256": "4587334b15126699c0875135c5d2861b6d7994bcf957706b3f8cf06e7c02c1b9",
+        "size": 4448816,
+        "sha256": "5deeed830231979eb6ed496384e4867ac7c93f1a2ac62f38e3193ff3979a5e2e",
         "version": "24333d04015b1ff00cfca94da4d2273d35cb6490"
       }
     },
