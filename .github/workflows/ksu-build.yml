@@ -918,6 +918,7 @@ jobs:
           # The tag comes from the module's receipt, not from the input, so the payload id's version
           # suffix and the display name are the same fact the two halves were stamped with - which the
           # step above has just held both of them to. An input that disagreed would have failed there.
+          echo "--- module-version.txt ---"; cat kernelsu/module-version.txt; echo "---"
           version=$(sed -n 's/^ref=//p' kernelsu/module-version.txt)
           test -n "$version" || { echo "::error::the module receipt names no ref"; exit 1; }
           echo "the entry will be named for $version"
