@@ -1929,54 +1929,10 @@ index 96de2f8..f61db3d 100644
      Ok(())
  }
 diff --git a/userspace/ksud/src/soft_reboot.rs b/userspace/ksud/src/soft_reboot.rs
-index 832117b..42cb171 100644
+index 832117b..90f0aed 100644
 --- a/userspace/ksud/src/soft_reboot.rs
 +++ b/userspace/ksud/src/soft_reboot.rs
-@@ -132,6 +132,17 @@ const fn resetprop() -> ResetProp {
- fn reset_boot_completed() -> Result<()> {
-     sys_prop::init().context("Failed to initialize system property API")?;
-     let rp = resetprop();
-+    // Samsung services that don't survive the soft-reboot restart window and get crash-counted
-+    // by init into a Mainline rollback. Stopping them cleanly here sets SVC_DISABLED so init
-+    // does not count the restart as a crash. Each one has to be explicitly re-started after
-+    // init's `start` (SVC_DISABLED persists through class-main triggers) - see end of soft_reboot.
-+    //
-+    //   vendor.fingerprint-default - fingerprint HAL, TA session held by previous zygote
-+    //   multiclient-daemon         - Samsung multi-display daemon, fork-sensitive during the
-+    //                                pid_max swap window
-+    for svc in &["vendor.fingerprint-default", "multiclient-daemon"] {
-+        let _ = std::process::Command::new("stop").arg(svc).status();
-+    }
-     // Set prop value to 0 in advance to ensure resetprop -w works
-     info!("reset boot complete prop to 0");
-     rp.set("sys.boot_completed", "0")
-@@ -140,9 +151,96 @@ fn reset_boot_completed() -> Result<()> {
-     info!("reset rashrecovery prop to 0");
-     rp.set("crashrecovery.rescue_boot_count", "0")
-         .context("Failed to set crashrecovery.rescue_boot_count to 0")?;
-+    // Avoid the Mainline native-crash rollback path. Init raises these when a critical/updatable
-+    // service crashes more than 4 times before boot completes; a soft reboot's own stop/start
-+    // of flaky services can trip that, and apexd's WaitForBootStatus + PackageWatchdog's
-+    // scheduleCheckAndMitigateNativeCrashes both poll for "1".
-+    info!("reset updatable_crashing props to 0");
-+    rp.set("sys.init.updatable_crashing", "0")
-+        .context("Failed to set sys.init.updatable_crashing to 0")?;
-+    rp.set("sys.init.updatable_crashing_process_name", "")
-+        .context("Failed to clear sys.init.updatable_crashing_process_name")?;
-+    Ok(())
-+}
-+
-+// Second-pass clear of the native-crash rollback flag. Runs after services have restarted and
-+// `sys.boot_completed` is 1, so any "1" init raised during the restart window is wiped before
-+// PackageWatchdog.checkAndMitigateNativeCrashes polls.
-+fn clear_updatable_crashing() -> Result<()> {
-+    sys_prop::init().context("Failed to initialize system property API")?;
-+    let rp = resetprop();
-+    rp.set("sys.init.updatable_crashing", "0")
-+        .context("Failed to set sys.init.updatable_crashing to 0")?;
-+    rp.set("sys.init.updatable_crashing_process_name", "")
-+        .context("Failed to clear sys.init.updatable_crashing_process_name")?;
-+    info!("post-boot cleared updatable_crashing props");
+@@ -143,6 +143,70 @@ fn reset_boot_completed() -> Result<()> {
      Ok(())
  }
  
@@ -2047,7 +2003,7 @@ index 832117b..42cb171 100644
  fn wait_for_boot_completed() -> Result<()> {
      sys_prop::init().context("Failed to initialize system property API")?;
      let rp = resetprop();
-@@ -208,16 +306,28 @@ pub fn soft_reboot() -> Result<()> {
+@@ -208,6 +272,8 @@ pub fn soft_reboot() -> Result<()> {
  
      info!("post-fs-data");
      on_post_fs_data()?;
@@ -2056,26 +2012,6 @@ index 832117b..42cb171 100644
      info!("start");
      let status = Command::new("start").status().context("start failed")?;
      if !status.success() {
-         warn!("start exited with status: {status}");
-     }
-+    // Re-enable the services we stopped cleanly in reset_boot_completed. init's `stop`
-+    // sets SVC_DISABLED, which persists across class-start triggers, so these services
-+    // stay dead until we explicitly start them by name.
-+    for svc in &["vendor.fingerprint-default", "multiclient-daemon"] {
-+        info!("restart {svc}");
-+        let _ = Command::new("start").arg(svc).status();
-+    }
-     info!("services");
-     on_services();
-     if let Err(e) = wait_for_boot_completed() {
-         warn!("wait for boot completed failed: {e}");
-     }
-+    if let Err(e) = clear_updatable_crashing() {
-+        warn!("post-boot clear updatable_crashing failed: {e}");
-+    }
-     on_boot_completed();
- 
-     unsafe {
 diff --git a/userspace/ksud/src/utils.rs b/userspace/ksud/src/utils.rs
 index 129d426..f42b400 100644
 --- a/userspace/ksud/src/utils.rs
