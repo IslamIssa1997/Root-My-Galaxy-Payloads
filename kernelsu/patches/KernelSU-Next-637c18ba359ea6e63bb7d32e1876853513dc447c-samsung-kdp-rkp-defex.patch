@@ -1929,26 +1929,28 @@ index 96de2f8..f61db3d 100644
      Ok(())
  }
 diff --git a/userspace/ksud/src/soft_reboot.rs b/userspace/ksud/src/soft_reboot.rs
-index 832117b..ad21324 100644
+index 832117b..42cb171 100644
 --- a/userspace/ksud/src/soft_reboot.rs
 +++ b/userspace/ksud/src/soft_reboot.rs
-@@ -132,6 +132,15 @@ const fn resetprop() -> ResetProp {
+@@ -132,6 +132,17 @@ const fn resetprop() -> ResetProp {
  fn reset_boot_completed() -> Result<()> {
      sys_prop::init().context("Failed to initialize system property API")?;
      let rp = resetprop();
-+    // Samsung: fingerprint HAL (vendor.fingerprint-default) crashes during the soft-reboot
-+    // service restart window because its TA session is still held by the previous zygote. Init
-+    // counts those as native crashes and hits 5-in-a-window for `is_process_updatable` services,
-+    // which sets sys.init.updatable_crashing=1 and triggers the Mainline rollback path on the
-+    // next boot_completed. Stopping the service cleanly here marks it SVC_DISABLED so init
-+    // does not count its restart as a crash.
-+    for svc in &["vendor.fingerprint-default"] {
++    // Samsung services that don't survive the soft-reboot restart window and get crash-counted
++    // by init into a Mainline rollback. Stopping them cleanly here sets SVC_DISABLED so init
++    // does not count the restart as a crash. Each one has to be explicitly re-started after
++    // init's `start` (SVC_DISABLED persists through class-main triggers) - see end of soft_reboot.
++    //
++    //   vendor.fingerprint-default - fingerprint HAL, TA session held by previous zygote
++    //   multiclient-daemon         - Samsung multi-display daemon, fork-sensitive during the
++    //                                pid_max swap window
++    for svc in &["vendor.fingerprint-default", "multiclient-daemon"] {
 +        let _ = std::process::Command::new("stop").arg(svc).status();
 +    }
      // Set prop value to 0 in advance to ensure resetprop -w works
      info!("reset boot complete prop to 0");
      rp.set("sys.boot_completed", "0")
-@@ -140,9 +149,96 @@ fn reset_boot_completed() -> Result<()> {
+@@ -140,9 +151,96 @@ fn reset_boot_completed() -> Result<()> {
      info!("reset rashrecovery prop to 0");
      rp.set("crashrecovery.rescue_boot_count", "0")
          .context("Failed to set crashrecovery.rescue_boot_count to 0")?;
@@ -2045,7 +2047,7 @@ index 832117b..ad21324 100644
  fn wait_for_boot_completed() -> Result<()> {
      sys_prop::init().context("Failed to initialize system property API")?;
      let rp = resetprop();
-@@ -208,16 +304,28 @@ pub fn soft_reboot() -> Result<()> {
+@@ -208,16 +306,28 @@ pub fn soft_reboot() -> Result<()> {
  
      info!("post-fs-data");
      on_post_fs_data()?;
@@ -2059,7 +2061,7 @@ index 832117b..ad21324 100644
 +    // Re-enable the services we stopped cleanly in reset_boot_completed. init's `stop`
 +    // sets SVC_DISABLED, which persists across class-start triggers, so these services
 +    // stay dead until we explicitly start them by name.
-+    for svc in &["vendor.fingerprint-default"] {
++    for svc in &["vendor.fingerprint-default", "multiclient-daemon"] {
 +        info!("restart {svc}");
 +        let _ = Command::new("start").arg(svc).status();
 +    }
