@@ -1929,7 +1929,7 @@ index 96de2f8..f61db3d 100644
      Ok(())
  }
 diff --git a/userspace/ksud/src/soft_reboot.rs b/userspace/ksud/src/soft_reboot.rs
-index 832117b..675081f 100644
+index 832117b..ad21324 100644
 --- a/userspace/ksud/src/soft_reboot.rs
 +++ b/userspace/ksud/src/soft_reboot.rs
 @@ -132,6 +132,15 @@ const fn resetprop() -> ResetProp {
@@ -1948,7 +1948,7 @@ index 832117b..675081f 100644
      // Set prop value to 0 in advance to ensure resetprop -w works
      info!("reset boot complete prop to 0");
      rp.set("sys.boot_completed", "0")
-@@ -140,9 +149,95 @@ fn reset_boot_completed() -> Result<()> {
+@@ -140,9 +149,96 @@ fn reset_boot_completed() -> Result<()> {
      info!("reset rashrecovery prop to 0");
      rp.set("crashrecovery.rescue_boot_count", "0")
          .context("Failed to set crashrecovery.rescue_boot_count to 0")?;
@@ -1985,14 +1985,15 @@ index 832117b..675081f 100644
 +// against a low-boot threshold like 5000 fire.
 +//
 +// Primary path: /proc/sys/kernel/ns_last_pid, the kernel's "next PID to allocate minus 1" knob
-+// (stable since Linux 3.3, writable by CAP_SYS_ADMIN in the init namespace). The next fork gets
-+// this value plus 1, skipping any still-live PIDs.
++// (stable since Linux 3.3, writable by CAP_SYS_ADMIN in the init namespace).
 +//
-+// Fallback: on Samsung and other kernels built without CONFIG_CHECKPOINT_RESTORE the sysctl
-+// does not exist (write returns ENOENT). The only way to move the counter back down without a
-+// kernel feature is to fork until the kernel's idr_alloc_cyclic allocator hits pid_max and
-+// wraps to pid_min (300). Each fork+waitpid burns exactly one PID and takes ~50us, so burning
-+// (pid_max - current_pid + headroom) forks is ~200 ms total on-device.
++// Fallback (Samsung and anything else built without CONFIG_CHECKPOINT_RESTORE): lower pid_max
++// below our current PID and fork once. idr_alloc_cyclic sees cur > pid_max, immediately falls
++// into its ENOSPC-wrap path, and allocates from RESERVED_PIDS (300) up. Then we restore the
++// original pid_max. The whole thing is ~5 ms (two proc writes plus one fork). The earlier
++// approach of burning ~4000 forks was 40+ seconds on-device because KSU's own sched_process_fork
++// tracepoint hook adds ~10 ms per fork at that kernel, which hangs the soft reboot long enough
++// for the user to force-restart.
 +fn reset_pid_counter() {
 +    const TARGET: &str = "100";
 +    match std::fs::write("/proc/sys/kernel/ns_last_pid", TARGET) {
@@ -2001,50 +2002,50 @@ index 832117b..675081f 100644
 +            return;
 +        }
 +        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-+            info!("ns_last_pid sysctl unavailable (kernel without CHECKPOINT_RESTORE); burning pids");
++            info!("ns_last_pid sysctl unavailable (kernel without CHECKPOINT_RESTORE); trying pid_max swap");
 +        }
 +        Err(e) => {
-+            warn!("reset ns_last_pid failed ({e}); falling back to pid burn");
++            warn!("reset ns_last_pid failed ({e}); trying pid_max swap");
 +        }
 +    }
 +
-+    let pid_max: u32 = std::fs::read_to_string("/proc/sys/kernel/pid_max")
-+        .ok()
-+        .and_then(|s| s.trim().parse().ok())
-+        .unwrap_or(32768);
-+
-+    // Exit as soon as a child comes back below this watermark - that proves the counter has
-+    // wrapped at pid_max and allocation has resumed from pid_min. Safety cap pid_max forks so
-+    // we never spin forever if something keeps the counter from wrapping.
-+    const LOW_WATERMARK: libc::pid_t = 1500;
-+    let cap = pid_max as usize;
-+    let mut burned = 0usize;
-+    let mut last_pid: libc::pid_t = 0;
-+    while burned < cap {
-+        let pid = unsafe { libc::fork() };
-+        if pid < 0 {
-+            warn!("fork failed during pid burn after {burned} iterations");
-+            break;
-+        }
-+        if pid == 0 {
-+            unsafe { libc::_exit(0) };
-+        }
-+        let mut status: libc::c_int = 0;
-+        unsafe { libc::waitpid(pid, &mut status, 0) };
-+        burned += 1;
-+        last_pid = pid;
-+        if pid < LOW_WATERMARK {
-+            info!("pid counter wrapped after {burned} forks (last child pid: {pid})");
++    let orig_pid_max = match std::fs::read_to_string("/proc/sys/kernel/pid_max") {
++        Ok(s) => s.trim().to_string(),
++        Err(e) => {
++            warn!("read pid_max failed: {e}; skipping pid reset");
 +            return;
 +        }
++    };
++
++    // RESERVED_PIDS in Linux is 300. Setting pid_max to 301 forces idr_alloc_cyclic to wrap on
++    // the very next fork because our current pid is well above 301. The wrapped child lands at
++    // the first free PID at or above 300.
++    const TEMP_MAX: &str = "301";
++    if let Err(e) = std::fs::write("/proc/sys/kernel/pid_max", TEMP_MAX) {
++        warn!("lower pid_max failed ({e}); skipping pid reset");
++        return;
 +    }
-+    warn!("pid burn finished without observing wrap (burned {burned}, last pid {last_pid})");
++
++    let pid = unsafe { libc::fork() };
++    if pid < 0 {
++        warn!("fork after pid_max lower failed; restoring pid_max");
++    } else if pid == 0 {
++        unsafe { libc::_exit(0) };
++    } else {
++        let mut status: libc::c_int = 0;
++        unsafe { libc::waitpid(pid, &mut status, 0) };
++        info!("pid_max swap wrapped: child pid {pid}");
++    }
++
++    if let Err(e) = std::fs::write("/proc/sys/kernel/pid_max", &orig_pid_max) {
++        warn!("restore pid_max to {orig_pid_max} failed: {e}");
++    }
 +}
 +
  fn wait_for_boot_completed() -> Result<()> {
      sys_prop::init().context("Failed to initialize system property API")?;
      let rp = resetprop();
-@@ -208,16 +303,28 @@ pub fn soft_reboot() -> Result<()> {
+@@ -208,16 +304,28 @@ pub fn soft_reboot() -> Result<()> {
  
      info!("post-fs-data");
      on_post_fs_data()?;
