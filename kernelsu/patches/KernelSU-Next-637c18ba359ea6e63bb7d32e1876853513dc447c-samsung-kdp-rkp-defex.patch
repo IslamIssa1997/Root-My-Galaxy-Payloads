@@ -1929,7 +1929,7 @@ index 96de2f8..f61db3d 100644
      Ok(())
  }
 diff --git a/userspace/ksud/src/soft_reboot.rs b/userspace/ksud/src/soft_reboot.rs
-index 832117b..38ec797 100644
+index 832117b..675081f 100644
 --- a/userspace/ksud/src/soft_reboot.rs
 +++ b/userspace/ksud/src/soft_reboot.rs
 @@ -132,6 +132,15 @@ const fn resetprop() -> ResetProp {
@@ -1948,7 +1948,7 @@ index 832117b..38ec797 100644
      // Set prop value to 0 in advance to ensure resetprop -w works
      info!("reset boot complete prop to 0");
      rp.set("sys.boot_completed", "0")
-@@ -140,9 +149,46 @@ fn reset_boot_completed() -> Result<()> {
+@@ -140,9 +149,95 @@ fn reset_boot_completed() -> Result<()> {
      info!("reset rashrecovery prop to 0");
      rp.set("crashrecovery.rescue_boot_count", "0")
          .context("Failed to set crashrecovery.rescue_boot_count to 0")?;
@@ -1974,6 +1974,7 @@ index 832117b..38ec797 100644
 +        .context("Failed to set sys.init.updatable_crashing to 0")?;
 +    rp.set("sys.init.updatable_crashing_process_name", "")
 +        .context("Failed to clear sys.init.updatable_crashing_process_name")?;
++    info!("post-boot cleared updatable_crashing props");
      Ok(())
  }
  
@@ -1981,21 +1982,69 @@ index 832117b..38ec797 100644
 +// PIDs the way they do on a cold boot. Without this, a soft reboot inherits whatever PID the
 +// system has reached - often several thousand after a few hours of uptime - and anti-root
 +// checks (zygisk-next detection, play integrity hardware paths) that compare zygote's PID
-+// against a low-boot threshold like 5000 fire. /proc/sys/kernel/ns_last_pid is the kernel's
-+// "next PID to allocate minus 1" knob (stable since Linux 3.3, writable by CAP_SYS_ADMIN in
-+// the init namespace); the next fork gets this value plus 1, skipping any still-live PIDs.
++// against a low-boot threshold like 5000 fire.
++//
++// Primary path: /proc/sys/kernel/ns_last_pid, the kernel's "next PID to allocate minus 1" knob
++// (stable since Linux 3.3, writable by CAP_SYS_ADMIN in the init namespace). The next fork gets
++// this value plus 1, skipping any still-live PIDs.
++//
++// Fallback: on Samsung and other kernels built without CONFIG_CHECKPOINT_RESTORE the sysctl
++// does not exist (write returns ENOENT). The only way to move the counter back down without a
++// kernel feature is to fork until the kernel's idr_alloc_cyclic allocator hits pid_max and
++// wraps to pid_min (300). Each fork+waitpid burns exactly one PID and takes ~50us, so burning
++// (pid_max - current_pid + headroom) forks is ~200 ms total on-device.
 +fn reset_pid_counter() {
 +    const TARGET: &str = "100";
 +    match std::fs::write("/proc/sys/kernel/ns_last_pid", TARGET) {
-+        Ok(()) => info!("reset ns_last_pid to {TARGET}"),
-+        Err(e) => warn!("reset ns_last_pid failed: {e}"),
++        Ok(()) => {
++            info!("reset ns_last_pid to {TARGET}");
++            return;
++        }
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
++            info!("ns_last_pid sysctl unavailable (kernel without CHECKPOINT_RESTORE); burning pids");
++        }
++        Err(e) => {
++            warn!("reset ns_last_pid failed ({e}); falling back to pid burn");
++        }
 +    }
++
++    let pid_max: u32 = std::fs::read_to_string("/proc/sys/kernel/pid_max")
++        .ok()
++        .and_then(|s| s.trim().parse().ok())
++        .unwrap_or(32768);
++
++    // Exit as soon as a child comes back below this watermark - that proves the counter has
++    // wrapped at pid_max and allocation has resumed from pid_min. Safety cap pid_max forks so
++    // we never spin forever if something keeps the counter from wrapping.
++    const LOW_WATERMARK: libc::pid_t = 1500;
++    let cap = pid_max as usize;
++    let mut burned = 0usize;
++    let mut last_pid: libc::pid_t = 0;
++    while burned < cap {
++        let pid = unsafe { libc::fork() };
++        if pid < 0 {
++            warn!("fork failed during pid burn after {burned} iterations");
++            break;
++        }
++        if pid == 0 {
++            unsafe { libc::_exit(0) };
++        }
++        let mut status: libc::c_int = 0;
++        unsafe { libc::waitpid(pid, &mut status, 0) };
++        burned += 1;
++        last_pid = pid;
++        if pid < LOW_WATERMARK {
++            info!("pid counter wrapped after {burned} forks (last child pid: {pid})");
++            return;
++        }
++    }
++    warn!("pid burn finished without observing wrap (burned {burned}, last pid {last_pid})");
 +}
 +
  fn wait_for_boot_completed() -> Result<()> {
      sys_prop::init().context("Failed to initialize system property API")?;
      let rp = resetprop();
-@@ -208,6 +254,8 @@ pub fn soft_reboot() -> Result<()> {
+@@ -208,16 +303,28 @@ pub fn soft_reboot() -> Result<()> {
  
      info!("post-fs-data");
      on_post_fs_data()?;
@@ -2004,7 +2053,17 @@ index 832117b..38ec797 100644
      info!("start");
      let status = Command::new("start").status().context("start failed")?;
      if !status.success() {
-@@ -218,6 +266,9 @@ pub fn soft_reboot() -> Result<()> {
+         warn!("start exited with status: {status}");
+     }
++    // Re-enable the services we stopped cleanly in reset_boot_completed. init's `stop`
++    // sets SVC_DISABLED, which persists across class-start triggers, so these services
++    // stay dead until we explicitly start them by name.
++    for svc in &["vendor.fingerprint-default"] {
++        info!("restart {svc}");
++        let _ = Command::new("start").arg(svc).status();
++    }
+     info!("services");
+     on_services();
      if let Err(e) = wait_for_boot_completed() {
          warn!("wait for boot completed failed: {e}");
      }
