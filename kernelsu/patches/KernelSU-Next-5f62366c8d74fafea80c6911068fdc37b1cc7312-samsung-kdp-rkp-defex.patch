@@ -526,7 +526,7 @@ index 68e4c2d..26b008c 100644
  
  #if NEED_OWN_STACKPROTECTOR
 diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
-index a2c3505..39ac435 100644
+index a2c3505..f35ed95 100644
 --- a/kernel/feature/selinux_hide.c
 +++ b/kernel/feature/selinux_hide.c
 @@ -21,6 +21,8 @@
@@ -1075,7 +1075,28 @@ index a2c3505..39ac435 100644
      mutex_unlock(&selinux_hide_mutex);
      return ret;
  }
-@@ -971,16 +1325,17 @@ static void hook_selinux_status_open()
+@@ -961,8 +1315,20 @@ void ksu_selinux_hide_handle_post_fs_data()
+ 
+ static void hook_selinux_status_open()
+ {
++    // Already patched (patch_text success path - stock KernelSU).
+     if (sel_open_handle_status_slot && *sel_open_handle_status_slot == my_sel_open_handle_status)
+         return;
++    // Already diverted (kprobe fallback path - Samsung KDP/RKP). Called twice
++    // on this flavour: once from ksu_selinux_hide_init at module load, then
++    // again from ksu_selinux_hide_enable when ksud flips the feature on. The
++    // first call's slot-contents check above never fires on the kprobe path
++    // because *slot is still the original function pointer, not our stub. Without
++    // this guard register_kprobe lands on &sel_hide_status_open_kprobe twice,
++    // corrupts the kprobe hash, and the next BRK at sel_open_handle_status+0
++    // takes the kernel down with "BRK handler: Fatal exception" - exactly the
++    // panic bug report #1 in this flavour chased.
++    if (sel_hide_status_open_kprobe.addr)
++        return;
+     if (!sel_open_handle_status_slot) {
+         struct file_operations *ops = find_kernel_symbol_exact("sel_handle_status_ops");
+         if (!ops) {
+@@ -971,16 +1337,17 @@ static void hook_selinux_status_open()
          }
          sel_open_handle_status_slot = &ops->open;
      }
